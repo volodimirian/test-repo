@@ -1,10 +1,8 @@
 import type { DatabaseSync } from "node:sqlite";
 import type { Repository } from "../contracts/repository.js";
-import type { Booking, Car } from "../contracts/types.js";
+import type { Booking, Car, Timestamp } from "../contracts/types.js";
 
-function notImplemented(): never {
-  throw new Error("Not implemented: step 1, agent B");
-}
+const DAY_MS = 24 * 60 * 60 * 1000;
 
 const CAR_COLUMNS =
   "vin, make, model, year, price, body_type AS bodyType, fuel_type AS fuelType, sold";
@@ -37,6 +35,10 @@ export function createRepository(db: DatabaseSync): Repository {
     ORDER BY price, vin
   `);
   const findCar = db.prepare(`SELECT ${CAR_COLUMNS} FROM cars WHERE vin = ?`);
+  const busyHours = db.prepare(`
+    SELECT vin, hour_start AS hourStart FROM booking_hours
+    WHERE hour_start >= ? AND hour_start < ?
+  `);
   const findBooking = db.prepare(`
     SELECT id, vin, slot_start AS slotStart, customer_name AS customerName,
       customer_email AS customerEmail, customer_phone AS customerPhone, created_at AS createdAt
@@ -73,7 +75,15 @@ export function createRepository(db: DatabaseSync): Repository {
       return row ? { car: toCar(row), sold: row.sold === 1 } : null;
     },
 
-    busyHoursOn: notImplemented,
+    busyHoursOn(day) {
+      const rows = busyHours.all(day, day + DAY_MS) as { vin: string; hourStart: Timestamp }[];
+      const hoursByVin = new Map<string, Set<Timestamp>>();
+      for (const { vin, hourStart } of rows) {
+        const hours = hoursByVin.get(vin) ?? new Set();
+        hoursByVin.set(vin, hours.add(hourStart));
+      }
+      return hoursByVin;
+    },
 
     findBooking(id) {
       const row = findBooking.get(id) as Booking | undefined;
