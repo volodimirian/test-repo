@@ -62,7 +62,7 @@ All fields are optional; filters combine with AND. Unknown fields are rejected.
 
 ### Output
 
-- `cars`: list of `vin`, `make`, `model`, `year`, `priceUsd`, `bodyType`, `fuelType`, sorted by price ascending, then VIN. With `availableOn`, each car also has `freeStartTimes`, a list of slot starts in time order.
+- `cars`: list of `vin`, `make`, `model`, `year`, `price` (whole USD), `bodyType`, `fuelType`, sorted by price ascending, then VIN. With `availableOn`, each car also has `freeStartTimes`, a list of slot starts in time order.
 - `total`: number of matching cars before `limit`, so the LLM knows when to narrow the search.
 
 No matches is a success with `cars: []` and `total: 0`.
