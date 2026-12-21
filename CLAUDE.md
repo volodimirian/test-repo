@@ -18,7 +18,7 @@ It is a test assignment / portfolio project: reviewers will read the code, so fa
 4. Tool descriptions are clear to an LLM.
 5. Automated tests pass, and the server is checked through MCP Inspector.
 
-Detailed behaviour and boundary values belong in `docs/spec.md` (next step). Once it exists, it is the source of truth: if code and spec disagree, raise it instead of silently changing either.
+Detailed behaviour and boundary values are in `docs/spec.md`, the source of truth. If code and spec disagree, raise it instead of silently changing either.
 
 ## Stack
 
