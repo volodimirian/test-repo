@@ -1,6 +1,6 @@
 import type { DatabaseSync } from "node:sqlite";
 import type { Repository } from "../contracts/repository.js";
-import type { Car } from "../contracts/types.js";
+import type { Booking, Car } from "../contracts/types.js";
 
 function notImplemented(): never {
   throw new Error("Not implemented: step 1, agent B");
@@ -37,6 +37,21 @@ export function createRepository(db: DatabaseSync): Repository {
     ORDER BY price, vin
   `);
   const findCar = db.prepare(`SELECT ${CAR_COLUMNS} FROM cars WHERE vin = ?`);
+  const findBooking = db.prepare(`
+    SELECT id, vin, slot_start AS slotStart, customer_name AS customerName,
+      customer_email AS customerEmail, customer_phone AS customerPhone, created_at AS createdAt
+    FROM bookings WHERE id = ?
+  `);
+  const insertBooking = db.prepare(`
+    INSERT INTO bookings
+      (id, vin, slot_start, customer_name, customer_email, customer_phone, created_at)
+    VALUES (?, ?, ?, ?, ?, ?, ?)
+  `);
+  // Only a taken hour is skipped, which shows as 0 changes. Any other violation still throws.
+  const insertHour = db.prepare(`
+    INSERT INTO booking_hours (booking_id, vin, hour_start) VALUES (?, ?, ?)
+    ON CONFLICT (vin, hour_start) DO NOTHING
+  `);
 
   return {
     searchCars(filters, freeDuring = []) {
@@ -59,8 +74,40 @@ export function createRepository(db: DatabaseSync): Repository {
     },
 
     busyHoursOn: notImplemented,
-    findBooking: notImplemented,
-    insertBooking: notImplemented,
-    transaction: notImplemented,
+
+    findBooking(id) {
+      const row = findBooking.get(id) as Booking | undefined;
+      return row ? { ...row } : null;
+    },
+
+    insertBooking(booking, hours) {
+      insertBooking.run(
+        booking.id,
+        booking.vin,
+        booking.slotStart,
+        booking.customerName,
+        booking.customerEmail,
+        booking.customerPhone,
+        booking.createdAt,
+      );
+      for (const hour of hours) {
+        const { changes } = insertHour.run(booking.id, booking.vin, hour);
+        if (changes === 0) return "hour_taken";
+      }
+      return "inserted";
+    },
+
+    transaction(work) {
+      db.exec("BEGIN IMMEDIATE");
+      try {
+        const result = work();
+        db.exec("COMMIT");
+        return result;
+      } catch (error) {
+        // SQLite ends the transaction itself after some errors, such as a full disk.
+        if (db.isTransaction) db.exec("ROLLBACK");
+        throw error;
+      }
+    },
   };
 }
