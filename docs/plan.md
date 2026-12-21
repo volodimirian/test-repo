@@ -1,6 +1,6 @@
 # Implementation plan: Car Dealer MCP Server
 
-Source of truth: `docs/spec.md`, commit `9788baf`. Agents may not change it; a gap or conflict stops that agent and comes to you.
+Source of truth: `docs/spec.md` for behaviour, `docs/contracts.md` for the code boundaries. Agents may not change them; a gap or conflict stops that agent and comes to you.
 
 ## Roles
 - **Lead (me):** writes the contracts, starts agents, checks and merges their work, writes reports
@@ -11,14 +11,15 @@ Source of truth: `docs/spec.md`, commit `9788baf`. Agents may not change it; a g
 ## Step 0: Foundation and contracts (lead, blocks everything)
 - `package.json`, TypeScript, Biome and Vitest configs, npm scripts from `CLAUDE.md`, agent files, `.worktrees/` in `.gitignore` and excluded from lint and tests
 - `src/contracts/`: domain types, error codes, repository interface, `Clock`, function signatures for slot rules and tool registration
-- `src/db/schema.ts`: `cars`, `bookings` (unique `idempotencyKey`), `booking_hours` with `UNIQUE (vin, hour_start)`
+- `src/db/schema.ts`: `cars`, `bookings` (`id` is the idempotency key), `booking_hours` with `UNIQUE (vin, hour_start)`
+- `src/tools/*.schema.ts`: zod schemas and tool descriptions
 - `server.ts` with stub tools, and test helpers: fixed clock, in-memory database, car fixture
 - Gate: all checks pass and Inspector opens. **Stop: you approve the contracts, then they are frozen**
 
 ## Step 1: Three builders in parallel
 - **A, slot rules** (`src/domain/`, `test/unit/domain/`): S-1 to S-11, S-15, S-16, and the free-time logic for the O cases
 - **B, database** (`src/db/` except the schema, `test/unit/db/`): seed of about 30 cars, search query, booking insert, key lookup, unique constraints
-- **C, tool inputs** (`src/tools/*.schema.ts`, `src/tools/errors.ts`, `test/unit/tools/`): zod schemas, LLM descriptions, error messages; all schema-error cases
+- **C, tool inputs and errors** (`src/tools/errors.ts`, `test/unit/tools/`): error messages for the LLM, and tests of the frozen zod schemas for all schema-error cases
 
 ## Step 2: Two builders in parallel, after step 1 is merged
 - **D, `search_inventory`** (its handler and integration test): remaining B-1 to B-14, O-5 to O-11
