@@ -4,7 +4,7 @@ import { beforeEach, describe, expect, test, vi } from "vitest";
 import { CARS, SOLD_CAR, UNKNOWN_VIN } from "../helpers/cars.js";
 import { connectTestClient } from "../helpers/client.js";
 import { createTestDatabase } from "../helpers/db.js";
-import { DEFAULT_NOW, fixedClock } from "../helpers/time.js";
+import { at, DEFAULT_NOW, fixedClock } from "../helpers/time.js";
 
 const { corolla, golf } = CARS;
 
@@ -246,5 +246,100 @@ describe("order of checks", () => {
     sell(corolla.vin);
     await expectError("CAR_SOLD", REQUEST);
     expectRowCounts(1);
+  });
+});
+
+describe("idempotency", () => {
+  test("K-1, UC-5: the same key and data return the original booking", async () => {
+    const first = await call(REQUEST);
+    const before = rows();
+    clock.set(DEFAULT_NOW + 60_000);
+    const second = await call(REQUEST);
+
+    expect(second.isError).toBeFalsy();
+    expect(second.structuredContent).toEqual({ ...JSON.parse(textOf(first)), replayed: true });
+    expect(JSON.parse(textOf(second))).toEqual(second.structuredContent);
+    expect(rows()).toEqual(before);
+    expectRowCounts(1);
+  });
+
+  test.each([
+    ["VIN", { vin: golf.vin }],
+    ["slot", { slotStart: "2027-01-05T14:00:00Z" }],
+    ["name", { customerName: "Anna Jones" }],
+    ["email", { customerEmail: "other@example.com" }],
+    ["phone", { customerPhone: "+14155550199" }],
+    ["email removed", { customerEmail: undefined }],
+    ["phone removed", { customerPhone: undefined }],
+  ])("K-2, UC-6: the same key with a different %s is refused", async (_name, changes) => {
+    await call(REQUEST);
+    const before = rows();
+    const message = await expectError("IDEMPOTENCY_KEY_REUSED", { ...REQUEST, ...changes });
+    expect(message).toContain("new key");
+    expect(rows()).toEqual(before);
+    expectRowCounts(1);
+  });
+
+  test("K-3: data that is equal after normalisation is a replay", async () => {
+    await call(REQUEST);
+    const result = await call({
+      ...REQUEST,
+      vin: corolla.vin.toLowerCase(),
+      customerName: "  Anna Smith ",
+      customerEmail: "Anna@Example.com",
+    });
+    expect(result.structuredContent).toMatchObject({ replayed: true });
+    expectRowCounts(1);
+  });
+
+  test("K-4: a new key for the same car, slot and customer is SLOT_TAKEN", async () => {
+    await call(REQUEST);
+    await expectError("SLOT_TAKEN", { ...REQUEST, idempotencyKey: "key-00000002" });
+    expectRowCounts(1);
+  });
+
+  test("K-5: a retry after the slot has started is a replay", async () => {
+    await call(REQUEST);
+    clock.set(at("2027-01-05T12:00:00Z"));
+    const result = await call(REQUEST);
+    expect(result.structuredContent).toMatchObject({
+      replayed: true,
+      createdAt: "2027-01-04T10:00:00Z",
+    });
+    expectRowCounts(1);
+  });
+
+  test("K-6: a retry after the car was sold is a replay", async () => {
+    await call(REQUEST);
+    sell(corolla.vin);
+    const result = await call(REQUEST);
+    expect(result.structuredContent).toMatchObject({ replayed: true });
+    expectRowCounts(1);
+  });
+
+  test("K-7: a key whose request failed can be used again", async () => {
+    await book();
+    await expectError("SLOT_TAKEN", REQUEST);
+    const result = await call({ ...REQUEST, slotStart: "2027-01-05T14:00:00Z" });
+    expect(result.structuredContent).toMatchObject({
+      bookingId: REQUEST.idempotencyKey,
+      replayed: false,
+    });
+    expectRowCounts(2);
+  });
+
+  test("order of checks: a reused key is reported before a past slot", async () => {
+    await call(REQUEST);
+    const slotStart = "2027-01-04T09:00:00Z";
+    await expectError("IDEMPOTENCY_KEY_REUSED", { ...REQUEST, slotStart });
+    expectRowCounts(1);
+  });
+
+  test("order of checks: a schema error is reported before a reused key", async () => {
+    await call(REQUEST);
+    const result = await call({ ...REQUEST, slotStart: "2027-01-05" });
+    expect(result.isError).toBe(true);
+    expect(textOf(result)).toContain("slotStart");
+    expect(textOf(result)).not.toContain("IDEMPOTENCY_KEY_REUSED");
   });
 });

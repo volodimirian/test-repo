@@ -51,6 +51,9 @@ function toRequest(input: BookTestDriveInput): BookingRequest {
 function bookTestDrive(request: BookingRequest, deps: ToolDeps): BookTestDriveOutput {
   const { clock, repository, slots } = deps;
   return repository.transaction(() => {
+    const original = repository.findBooking(request.id);
+    if (original) return replay(original, request, deps);
+
     // Read here, not earlier: waiting for the write lock takes time, and the slot may start meanwhile.
     const now = clock();
     slots.assertBookable(request.slotStart, now);
@@ -59,6 +62,26 @@ function bookTestDrive(request: BookingRequest, deps: ToolDeps): BookTestDriveOu
     insertOrThrow(booking, deps);
     return toOutput(booking, car, deps, false);
   });
+}
+
+/** Returns the original booking, even if its slot has started or its car has been sold since. */
+function replay(original: Booking, request: BookingRequest, deps: ToolDeps): BookTestDriveOutput {
+  if (!isSameRequest(original, request)) {
+    throw new BusinessError({ code: "IDEMPOTENCY_KEY_REUSED" });
+  }
+  const found = deps.repository.findCar(original.vin);
+  if (!found) throw new Error("The car of a stored booking is missing");
+  return toOutput(original, found.car, deps, true);
+}
+
+function isSameRequest(a: BookingRequest, b: BookingRequest): boolean {
+  return (
+    a.vin === b.vin &&
+    a.slotStart === b.slotStart &&
+    a.customerName === b.customerName &&
+    a.customerEmail === b.customerEmail &&
+    a.customerPhone === b.customerPhone
+  );
 }
 
 function findCarForSale(vin: string, { repository }: ToolDeps): Car {
