@@ -1,7 +1,7 @@
 import type { DatabaseSync } from "node:sqlite";
 import type { Client } from "@modelcontextprotocol/client";
-import { beforeEach, describe, expect, test } from "vitest";
-import { CARS } from "../helpers/cars.js";
+import { beforeEach, describe, expect, test, vi } from "vitest";
+import { CARS, SOLD_CAR, UNKNOWN_VIN } from "../helpers/cars.js";
 import { connectTestClient } from "../helpers/client.js";
 import { createTestDatabase } from "../helpers/db.js";
 import { DEFAULT_NOW, fixedClock } from "../helpers/time.js";
@@ -75,6 +75,10 @@ function rows(): { bookings: unknown[]; hours: unknown[] } {
 function expectRowCounts(bookings: number): void {
   expect(rows().bookings).toHaveLength(bookings);
   expect(rows().hours).toHaveLength(bookings * 2);
+}
+
+function sell(vin: string): void {
+  db.prepare("UPDATE cars SET sold = 1 WHERE vin = ?").run(vin);
 }
 
 describe("booking", () => {
@@ -178,4 +182,69 @@ describe("overlaps", () => {
       expectRowCounts(1);
     },
   );
+});
+
+describe("refused requests", () => {
+  test.each([
+    ["SLOT_IN_PAST", "2027-01-04T09:00:00Z", "2027-01-04T10:00:00Z"],
+    ["SLOT_TOO_FAR", "2027-01-18T11:00:00Z", "2027-01-18T10:00:00Z"],
+    ["INVALID_SLOT", "2027-01-05T08:00:00Z", "from 09:00 to 15:00 UTC, Monday to Friday"],
+  ])("%s: refuses %s and explains why", async (code, slotStart, fact) => {
+    expect(await expectError(code, { ...REQUEST, slotStart })).toContain(fact);
+    expectRowCounts(0);
+  });
+
+  test("B-23, UC-8: a VIN that is not in the database", async () => {
+    const message = await expectError("VIN_NOT_FOUND", { ...REQUEST, vin: UNKNOWN_VIN });
+    expect(message).toContain("search_inventory");
+    expectRowCounts(0);
+  });
+
+  test("B-24, UC-8: a sold car", async () => {
+    await expectError("CAR_SOLD", { ...REQUEST, vin: SOLD_CAR.vin });
+    expectRowCounts(0);
+  });
+
+  test("a schema error reaches the client and names the field", async () => {
+    const result = await call({ ...REQUEST, slotStart: "2027-01-05" });
+    expect(result.isError).toBe(true);
+    expect(textOf(result)).toContain("slotStart");
+    expectRowCounts(0);
+  });
+
+  test("INTERNAL_ERROR hides the details of an unexpected failure and writes nothing", async () => {
+    const log = vi.spyOn(console, "error").mockImplementation(() => {});
+    db.exec(`CREATE TRIGGER fail BEFORE INSERT ON booking_hours
+      BEGIN SELECT RAISE(ABORT, 'secret detail'); END`);
+
+    const message = await expectError("INTERNAL_ERROR", REQUEST);
+    const logged = JSON.stringify(log.mock.calls);
+    log.mockRestore();
+
+    expect(message).toBe(
+      "INTERNAL_ERROR: The request failed because of a problem in the server. Try again later.",
+    );
+    expect(logged).not.toMatch(/secret|Anna|anna@example\.com|14155550123/);
+    expectRowCounts(0);
+  });
+});
+
+/** Each request breaks two neighbouring rules; the earlier check must win. */
+describe("order of checks", () => {
+  test.each([
+    ["SLOT_IN_PAST before INVALID_SLOT", { slotStart: "2027-01-03T15:00:00Z" }],
+    ["SLOT_TOO_FAR before INVALID_SLOT", { slotStart: "2027-01-23T09:00:00Z" }],
+    ["INVALID_SLOT before VIN_NOT_FOUND", { slotStart: onJan5(8)[0], vin: UNKNOWN_VIN }],
+    ["INVALID_SLOT before CAR_SOLD", { slotStart: onJan5(8)[0], vin: SOLD_CAR.vin }],
+  ])("%s", async (name, changes) => {
+    await expectError(name.split(" ")[0] ?? "", { ...REQUEST, ...changes });
+    expectRowCounts(0);
+  });
+
+  test("CAR_SOLD before SLOT_TAKEN", async () => {
+    await book();
+    sell(corolla.vin);
+    await expectError("CAR_SOLD", REQUEST);
+    expectRowCounts(1);
+  });
 });
