@@ -33,9 +33,13 @@ export const registerSearchInventory: RegisterTool = (server, deps) => {
 };
 
 function searchInventory(
-  { limit, ...filters }: SearchInventoryInput,
-  { repository }: ToolDeps,
+  { limit, availableAt, ...filters }: SearchInventoryInput,
+  { clock, repository, slots }: ToolDeps,
 ): SearchInventoryOutput {
-  const cars = repository.searchCars(filters);
+  const now = clock();
+  if (availableAt !== undefined) slots.assertBookable(availableAt, now);
+
+  const freeDuring = availableAt === undefined ? [] : slots.hoursOf(availableAt);
+  const cars = repository.searchCars(filters, freeDuring);
   return { cars: cars.slice(0, limit), total: cars.length };
 }

@@ -1,10 +1,13 @@
 import type { DatabaseSync } from "node:sqlite";
 import { beforeEach, describe, expect, test, vi } from "vitest";
+import type { Car } from "../../src/contracts/types.js";
+import { createRepository } from "../../src/db/repository.js";
+import { slotRules } from "../../src/domain/slots.js";
 import type { SearchInventoryOutput } from "../../src/tools/search-inventory.schema.js";
 import { CARS, SOLD_CAR } from "../helpers/cars.js";
 import { connectTestClient } from "../helpers/client.js";
 import { createTestDatabase, insertCar } from "../helpers/db.js";
-import { DEFAULT_NOW, fixedClock } from "../helpers/time.js";
+import { at, DEFAULT_NOW, fixedClock } from "../helpers/time.js";
 
 let db: DatabaseSync;
 
@@ -32,6 +35,24 @@ async function searchError(args: Record<string, unknown>, now = DEFAULT_NOW): Pr
   const [content] = result.content;
   if (content?.type !== "text") throw new Error("Expected a text error");
   return content.text;
+}
+
+/** Books the car directly in the database, once per start time. */
+function book(car: Car, ...starts: string[]): void {
+  const repository = createRepository(db);
+  for (const start of starts) {
+    const slotStart = at(start);
+    const booking = {
+      id: `${car.vin}-${start}`,
+      vin: car.vin,
+      slotStart,
+      customerName: "Anna Smith",
+      customerEmail: "anna@example.com",
+      customerPhone: null,
+      createdAt: DEFAULT_NOW,
+    };
+    expect(repository.insertBooking(booking, slotRules.hoursOf(slotStart))).toBe("inserted");
+  }
 }
 
 const vinsOf = ({ cars }: SearchInventoryOutput) => cars.map((car) => car.vin);
@@ -89,6 +110,67 @@ describe("filters", () => {
   test("B-13: a sold car is never found", async () => {
     expect(await search({ make: SOLD_CAR.make })).toEqual({ cars: [], total: 0 });
   });
+});
+
+describe("availableAt", () => {
+  test("UC-2: hides overlapping bookings and sold cars, keeps cars booked at other times", async () => {
+    const { golf, corolla, mustang, rav4, model3, f150 } = CARS;
+    book(golf, "2027-01-05T13:00:00Z");
+    book(corolla, "2027-01-05T10:00:00Z", "2027-01-06T12:00:00Z");
+
+    expect(await search({ availableAt: "2027-01-05T12:00:00Z" })).toEqual({
+      cars: [corolla, mustang, rav4, model3, f150],
+      total: 5,
+    });
+  });
+
+  test.each([
+    { availableAt: "2027-01-05T10:00:00Z", shown: false },
+    { availableAt: "2027-01-05T11:00:00Z", shown: false },
+    { availableAt: "2027-01-05T12:00:00Z", shown: false },
+    { availableAt: "2027-01-05T13:00:00Z", shown: true },
+    { availableAt: undefined, shown: true },
+  ])(
+    "B-14: car booked at 11:00, search at $availableAt: shown $shown",
+    async ({ availableAt, shown }) => {
+      book(CARS.golf, "2027-01-05T11:00:00Z");
+      const result = await search({ availableAt });
+      expect(vinsOf(result).includes(CARS.golf.vin)).toBe(shown);
+      expect(result.total).toBe(shown ? 6 : 5);
+    },
+  );
+
+  test("S-5: a slot that starts now is in the past, and the message gives the time", async () => {
+    const now = at("2027-01-04T11:00:00Z");
+    const error = await searchError({ availableAt: "2027-01-04T11:00:00Z" }, now);
+    expect(error).toMatch(/^SLOT_IN_PAST: /);
+    expect(error).toContain("2027-01-04T11:00:00Z");
+  });
+
+  test("S-6: a slot exactly 14 days ahead is accepted", async () => {
+    const now = at("2027-01-04T11:00:00Z");
+    expect((await search({ availableAt: "2027-01-18T11:00:00Z" }, now)).total).toBe(6);
+  });
+
+  test("S-7: a slot 1 second over 14 days is too far, and the message gives the latest", async () => {
+    const now = at("2027-01-04T10:59:59Z");
+    const error = await searchError({ availableAt: "2027-01-18T11:00:00Z" }, now);
+    expect(error).toMatch(/^SLOT_TOO_FAR: /);
+    expect(error).toContain("2027-01-18T10:00:00Z");
+  });
+
+  test.each([
+    { id: "S-9", availableAt: "2027-01-05T16:00:00Z" },
+    { id: "S-10", availableAt: "2027-01-05T09:30:00Z" },
+    { id: "S-11", availableAt: "2027-01-09T09:00:00Z" },
+  ])(
+    "$id: $availableAt is invalid, and the message gives the allowed times",
+    async ({ availableAt }) => {
+      const error = await searchError({ availableAt });
+      expect(error).toMatch(/^INVALID_SLOT: /);
+      expect(error).toMatch(/whole hour.*09:00.*15:00 UTC.*Monday to Friday/);
+    },
+  );
 });
 
 describe("tool result", () => {
