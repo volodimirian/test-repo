@@ -173,9 +173,74 @@ describe("availableAt", () => {
   );
 });
 
+describe("availableOn", () => {
+  const TUESDAY = "2027-01-05";
+
+  /** "2027-01-05" and hours 9, 10 give "2027-01-05T09:00:00Z", "2027-01-05T10:00:00Z". */
+  const startsOn = (day: string, ...hours: number[]) =>
+    hours.map((hour) => `${day}T${String(hour).padStart(2, "0")}:00:00Z`);
+
+  test("UC-9: lists each car's own free start times", async () => {
+    const { corolla, rav4 } = CARS;
+    book(corolla, "2027-01-05T09:00:00Z", "2027-01-06T12:00:00Z");
+
+    expect(await search({ make: "Toyota", availableOn: TUESDAY })).toEqual({
+      cars: [
+        { ...corolla, freeStartTimes: startsOn(TUESDAY, 11, 12, 13, 14, 15) },
+        { ...rav4, freeStartTimes: startsOn(TUESDAY, 9, 10, 11, 12, 13, 14, 15) },
+      ],
+      total: 2,
+    });
+  });
+
+  test("freeStartTimes is absent without availableOn", async () => {
+    const { cars } = await search({ availableAt: "2027-01-05T12:00:00Z" });
+    expect(cars).toHaveLength(5);
+    for (const car of cars) expect(car).not.toHaveProperty("freeStartTimes");
+  });
+
+  test.each([
+    { id: "O-5", booked: [], day: TUESDAY, free: [9, 10, 11, 12, 13, 14, 15] },
+    { id: "O-6", booked: [12], day: TUESDAY, free: [9, 10, 14, 15] },
+    { id: "O-8", booked: [], day: "2027-01-04", free: [11, 12, 13, 14, 15] },
+    { id: "O-10", booked: [], day: "2027-01-18", free: [9, 10] },
+  ])("$id: booked at $booked on $day, free at $free", async ({ booked, day, free }) => {
+    book(CARS.golf, ...startsOn(day, ...booked));
+    expect(await search({ model: "Golf", availableOn: day })).toEqual({
+      cars: [{ ...CARS.golf, freeStartTimes: startsOn(day, ...free) }],
+      total: 1,
+    });
+  });
+
+  test("O-7: a car with no free start is hidden and not counted, also with a limit", async () => {
+    book(CARS.golf, ...startsOn(TUESDAY, 10, 12, 14));
+    const result = await search({ availableOn: TUESDAY, limit: 1 });
+    expect(vinsOf(result)).toEqual([CARS.corolla.vin]);
+    expect(result.total).toBe(5);
+  });
+
+  test("O-9: today after the last start is an empty result, not an error", async () => {
+    const now = at("2027-01-04T15:00:00Z");
+    expect(await search({ availableOn: "2027-01-04" }, now)).toEqual({ cars: [], total: 0 });
+  });
+
+  test.each([
+    { availableOn: "2027-01-03", code: "SLOT_IN_PAST", fact: "2027-01-04T10:00:00Z" },
+    { availableOn: "2027-01-19", code: "SLOT_TOO_FAR", fact: "2027-01-18T10:00:00Z" },
+    { availableOn: "2027-01-09", code: "INVALID_SLOT", fact: "Monday to Friday" },
+  ])("O-11: $availableOn gives $code", async ({ availableOn, code, fact }) => {
+    const error = await searchError({ availableOn });
+    expect(error.startsWith(`${code}: `)).toBe(true);
+    expect(error).toContain(fact);
+  });
+});
+
 describe("tool result", () => {
   test("the text content is the structured content as JSON", async () => {
-    const { content, structuredContent } = await callSearch({ make: "Toyota" });
+    const { content, structuredContent } = await callSearch({
+      make: "Toyota",
+      availableOn: "2027-01-05",
+    });
     expect(content).toEqual([{ type: "text", text: expect.any(String) }]);
     const [first] = content;
     expect(JSON.parse(first?.type === "text" ? first.text : "")).toEqual(structuredContent);
